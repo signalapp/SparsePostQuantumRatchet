@@ -29,8 +29,9 @@ pub struct Keys {
     hax_backend_proverif,
     hax_lib::proverif::replace_body("ek_matches(ek, hdr)")
 )]
+#[hax_lib::ensures(|result| !result || ek_is_canonical(ek))]
 pub fn ek_matches_header(ek: &EncapsulationKey, hdr: &Header) -> bool {
-    incremental::validate_pk_bytes(hdr, ek).is_ok()
+    incremental::validate_pk_bytes(hdr.as_slice(), ek.as_slice()).is_ok()
 }
 
 /// Generate a new keypair and associated header.
@@ -83,58 +84,106 @@ pub fn encaps1<R: Rng + CryptoRng>(
 /// Encapsulate with header and EK.
 #[cfg_attr(
     hax_backend_proverif,
-    hax_lib::proverif::replace_body("let spqr_es(spqr_r) = es in pkenc2(spqr_r, ek) else bitstring_err()")
+    hax_lib::proverif::replace_body(
+        "let spqr_es(spqr_r) = es in pkenc2(spqr_r, ek) else bitstring_err()"
+    )
 )]
 #[hax_lib::requires(es.len() == 2080 && ek.len() == 1152
-    && encapsulation_state_is_usable(es))]
+    && encapsulation_state_is_usable(es) && ek_is_canonical(ek))]
 #[hax_lib::ensures(|result| result.len() == 128)]
 pub fn encaps2(ek: &EncapsulationKey, es: &EncapsulationState) -> Ciphertext2 {
     let maybe_fix = potentially_fix_state_incorrectly_encoded_by_libcrux_issue_1275(es);
     let es = maybe_fix.as_ref().unwrap_or(es);
-    let ct2 = incremental::encapsulate2(
-        es.as_slice().try_into().expect("size should be correct"),
-        ek.as_slice().try_into().expect("size should be correct"),
+    let es_array: &[u8; 2080] = es.as_slice().try_into().expect("size should be correct");
+    let ek_array: &[u8; 1152] = ek.as_slice().try_into().expect("size should be correct");
+    hax_lib::fstar!(
+        r#"
+        assert (Seq.equal $es_array (Alloc.Vec.impl_1__as_slice $es));
+        assert (Seq.equal $ek_array (Alloc.Vec.impl_1__as_slice $ek))
+    "#
     );
-    ct2.value.to_vec()
+    let ct2 = incremental::encapsulate2(es_array, ek_array);
+    ct2.expect("encapsulation state and key should be in range")
+        .value
+        .to_vec()
+}
+
+/// Returns whether `ek` is 1152 bytes and every coefficient it encodes is less
+/// than q, the modulus check of FIPS 203, 7.2, which `encaps2` requires.
+#[must_use]
+#[hax_lib::ensures(|result| fstar!(r#"
+    b2t $result <==>
+      Libcrux_ml_kem.Mlkem768.Incremental.ek_canonical (Alloc.Vec.impl_1__as_slice $ek)
+    "#))]
+#[hax_lib::opaque] // non-incremental libcrux API, which has no model
+pub(crate) fn ek_is_canonical(ek: &EncapsulationKey) -> bool {
+    if ek.len() != ENCAPSULATION_KEY_SIZE {
+        return false;
+    }
+    // `validate_public_key` checks the `ByteEncode_12(t)` part of an ML-KEM
+    // public key and ignores the trailing 32-byte seed, which SPQR keeps in the
+    // header instead, so any seed will do.
+    let mut public_key = [0u8; ENCAPSULATION_KEY_SIZE + 32];
+    public_key[..ENCAPSULATION_KEY_SIZE].copy_from_slice(ek);
+    libcrux_ml_kem::mlkem768::validate_public_key(&public_key.into())
 }
 
 /// Whether `encapsulate2` can safely consume this encapsulation state.
 ///
-/// `encapsulate2` deserializes `es[1536..2048]` as error2's 256 i16
-/// coefficients and adds a decompressed message value to each without first
-/// range-checking them, so a coefficient near i16::MAX overflows its i16
-/// arithmetic.  Every coefficient a correct `encapsulate1` writes is a
-/// CBD(𝜂2 = 2) sample and so lies in [-2, 2], either as stored or after the
-/// byte swap `potentially_fix_state_incorrectly_encoded_by_libcrux_issue_1275`
-/// applies.
+/// `encapsulate2` deserializes `es[0..1536]` as `r_as_ntt`'s 768 i16
+/// coefficients and `es[1536..2048]` as error2's 256, and returns
+/// `Error::InvalidState` unless they lie in [-3328, 3328] and [-2, 2]
+/// respectively, which `encaps2` panics on; `from_pb` checks this so a corrupt
+/// state fails to decode instead.  A correct `encapsulate1` writes values in
+/// those ranges, either as stored or after the byte swap
+/// `potentially_fix_state_incorrectly_encoded_by_libcrux_issue_1275` applies.
 #[hax_lib::requires(es.len() == 2080)]
 #[hax_lib::ensures(|result| fstar!(r#"
     let open Libcrux_ml_kem.Mlkem768.Incremental in
     let s = Alloc.Vec.impl_1__as_slice $es in
-    result <==> (error2_in_range s false \/ error2_in_range s true)
+    result <==> (state_in_range s false \/ state_in_range s true)
     "#))]
 pub(crate) fn encapsulation_state_is_usable(es: &EncapsulationState) -> bool {
-    error2_coefficients_in_range(es, false) || error2_coefficients_in_range(es, true)
+    state_in_range(es, false) || state_in_range(es, true)
 }
 
-#[allow(clippy::manual_range_contains)] // Hax does not support RangeInclusive::contains.
 #[hax_lib::requires(es.len() == 2080)]
 #[hax_lib::ensures(|result| fstar!(r#"
     Libcrux_ml_kem.Mlkem768.Incremental.(
-      result <==> error2_in_range (Alloc.Vec.impl_1__as_slice $es) $swap)
+      result <==> state_in_range (Alloc.Vec.impl_1__as_slice $es) $swap)
     "#))]
-fn error2_coefficients_in_range(es: &EncapsulationState, swap: bool) -> bool {
+fn state_in_range(es: &EncapsulationState, swap: bool) -> bool {
+    coefficients_in_range(es, swap, 1536, 2048, 2) && coefficients_in_range(es, swap, 0, 1536, 3328)
+}
+
+/// Whether every i16 stored at `es[start..end]` lies in [-bound, bound], with
+/// each one's two bytes swapped if `swap`.
+#[allow(clippy::manual_range_contains)] // Hax does not support RangeInclusive::contains.
+#[hax_lib::requires(es.len() == 2080 && start % 2 == 0 && end % 2 == 0
+    && start <= end && end <= 2048 && bound >= 0)]
+#[hax_lib::ensures(|result| fstar!(r#"
+    Libcrux_ml_kem.Mlkem768.Incremental.(
+      result <==> coefficients_in_range (Alloc.Vec.impl_1__as_slice $es) $swap
+                    (v $start) (v $end) (v $bound))
+    "#))]
+fn coefficients_in_range(
+    es: &EncapsulationState,
+    swap: bool,
+    start: usize,
+    end: usize,
+    bound: i16,
+) -> bool {
     let mut ok = true;
-    let mut i: usize = 1536;
-    while i < 2048 {
-        hax_lib::loop_invariant!(fstar!(r#"
-            v i >= 1536 /\ v i <= 2048 /\ v i % 2 == 0 /\
-            (b2t ok <==> (forall (j: nat). j < (v i - 1536) / 2 ==>
-               (let c = Libcrux_ml_kem.Mlkem768.Incremental.error2_coefficient
-                          (Alloc.Vec.impl_1__as_slice $es) $swap j in
-                v c >= -2 /\ v c <= 2)))
-            "#));
-        hax_lib::loop_decreases!(2048 - i);
+    let mut i = start;
+    while i < end {
+        hax_lib::loop_invariant!(fstar!(
+            r#"
+            v i >= v $start /\ v i <= v $end /\ v i % 2 == 0 /\
+            (b2t ok <==> Libcrux_ml_kem.Mlkem768.Incremental.coefficients_in_range
+                           (Alloc.Vec.impl_1__as_slice $es) $swap (v $start) (v i) (v $bound))
+            "#
+        ));
+        hax_lib::loop_decreases!(end - i);
         let c = if swap {
             i16::from_le_bytes([es[i + 1], es[i]])
         } else {
@@ -143,14 +192,15 @@ fn error2_coefficients_in_range(es: &EncapsulationState, swap: bool) -> bool {
         hax_lib::fstar!(
             r#"
             let s = Alloc.Vec.impl_1__as_slice $es in
-            let j0 = (v $i - 1536) / 2 in
-            assert (1536 + 2 * j0 == v $i);
+            let j0 = (v $i - v $start) / 2 in
+            assert (v $start + 2 * j0 == v $i);
+            assert ((v $i + 2 - v $start) / 2 == j0 + 1);
             assert (Seq.index s (v $i) == es.[ i ]);
             assert (Seq.index s (v $i + 1) == es.[ i +! mk_usize 1 ]);
-            assert (Libcrux_ml_kem.Mlkem768.Incremental.error2_coefficient s $swap j0 == $c)
+            assert (Libcrux_ml_kem.Mlkem768.Incremental.coefficient s $swap (v $i) == $c)
         "#
         );
-        ok = ok && c >= -2 && c <= 2;
+        ok = ok && c >= -bound && c <= bound;
         i += 2;
     }
     ok
@@ -166,9 +216,9 @@ fn error2_coefficients_in_range(es: &EncapsulationState, swap: bool) -> bool {
     match result with
     | Core_models.Option.Option_Some fixed ->
       Alloc.Vec.impl_1__len fixed = mk_usize 2080 /\
-      error2_in_range (Alloc.Vec.impl_1__as_slice fixed) false
+      state_in_range (Alloc.Vec.impl_1__as_slice fixed) false
     | Core_models.Option.Option_None ->
-      error2_in_range (Alloc.Vec.impl_1__as_slice $es) false
+      state_in_range (Alloc.Vec.impl_1__as_slice $es) false
     "#))]
 #[hax_lib::opaque]
 fn potentially_fix_state_incorrectly_encoded_by_libcrux_issue_1275(
@@ -216,7 +266,13 @@ fn potentially_fix_state_incorrectly_encoded_by_libcrux_issue_1275(
             }
         }
     }
-    None
+    // Every error2 coefficient is 0 or -1, which read the same in either byte
+    // order, so let `r_as_ntt` decide.
+    if state_in_range(es, false) {
+        None
+    } else {
+        Some(flip_endianness_of_encapsulation_state(es))
+    }
 }
 
 #[hax_lib::requires(es.len()%2 == 0 && es.len() == 2080)]
@@ -273,6 +329,22 @@ mod test {
     }
 
     #[test]
+    fn ek_is_canonical_rejects_coefficients_not_below_q() {
+        let mut rng = OsRng.unwrap_err();
+        let keys = generate(&mut rng);
+        assert!(ek_is_canonical(&keys.ek));
+
+        // Set the first 12-bit coefficient to q = 3329 = 0xD01.
+        let mut bad = keys.ek.clone();
+        bad[0] = 0x01;
+        bad[1] = (bad[1] & 0xF0) | 0x0D;
+        assert!(!ek_is_canonical(&bad));
+        assert!(!ek_matches_header(&bad, &keys.hdr));
+
+        assert!(!ek_is_canonical(&keys.ek[1..].to_vec()));
+    }
+
+    #[test]
     fn encapsulation_state_range_check() {
         let mut rng = OsRng.unwrap_err();
         let keys = generate(&mut rng);
@@ -280,19 +352,28 @@ mod test {
         assert!(encapsulation_state_is_usable(&es));
 
         // The byte-swapped encoding: in range only once swapped back.
-        let mut swapped = es.clone();
-        for i in (1536..2048).step_by(2) {
-            swapped.swap(i, i + 1);
-        }
+        let swapped = flip_endianness_of_encapsulation_state(&es);
         assert!(encapsulation_state_is_usable(&swapped));
 
-        // An error2 coefficient outside [-2, 2] overflows encapsulate2's i16
-        // arithmetic, in either byte order.
-        for at in [1536, 1538, 2046] {
-            let mut bad = es.clone();
-            bad[at] = 0xFF;
-            bad[at + 1] = 0x7F;
-            assert!(!encapsulation_state_is_usable(&bad), "at {at}");
+        // A coefficient outside [-3328, 3328] in `r_as_ntt` or outside [-2, 2]
+        // in error2 makes `encapsulate2` fail with `Error::InvalidState`, which
+        // `encaps2` panics on, in either byte order.
+        for at in [0, 2, 1534, 1536, 1538, 2046] {
+            for state in [&es, &swapped] {
+                let mut bad = state.clone();
+                // 0x7F7F = 32639 in either byte order.
+                bad[at] = 0x7F;
+                bad[at + 1] = 0x7F;
+                assert!(!encapsulation_state_is_usable(&bad), "at {at}");
+            }
         }
+
+        // 3329 is one past `r_as_ntt`'s bound, little-endian.
+        let mut bad = es.clone();
+        bad[0] = 0x01;
+        bad[1] = 0x0D;
+        assert!(!encapsulation_state_is_usable(&bad));
+        bad[1] = 0x0C;
+        assert!(encapsulation_state_is_usable(&bad));
     }
 }

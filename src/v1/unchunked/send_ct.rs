@@ -84,7 +84,7 @@ pub struct Ct1SentEkReceived {
     #[hax_lib::refine(es.len() == 2080
         && incremental_mlkem768::encapsulation_state_is_usable(&es))]
     es: incremental_mlkem768::EncapsulationState,
-    #[hax_lib::refine(ek.len() == 1152)]
+    #[hax_lib::refine(ek.len() == 1152 && incremental_mlkem768::ek_is_canonical(&ek))]
     ek: incremental_mlkem768::EncapsulationKey,
     #[hax_lib::refine(ct1.len() == 960)]
     ct1: incremental_mlkem768::Ciphertext1,

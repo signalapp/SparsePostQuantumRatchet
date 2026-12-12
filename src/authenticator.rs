@@ -90,12 +90,14 @@ impl Authenticator {
             ct,
         ]
         .concat();
+        let mut mac = [0u8; Self::MACSIZE];
         hmac(
             libcrux_hmac::Algorithm::Sha256,
             &self.mac_key,
             &ct_mac_data,
-            Some(Self::MACSIZE),
-        )
+            &mut mac,
+        );
+        mac.to_vec()
     }
 
     #[cfg_attr(
@@ -125,11 +127,13 @@ impl Authenticator {
             hdr,
         ]
         .concat();
+        let mut mac = [0u8; Self::MACSIZE];
         hmac(
             libcrux_hmac::Algorithm::Sha256,
             &self.mac_key,
             &ct_mac_data,
-            Some(Self::MACSIZE),
-        )
+            &mut mac,
+        );
+        mac.to_vec()
     }
 }

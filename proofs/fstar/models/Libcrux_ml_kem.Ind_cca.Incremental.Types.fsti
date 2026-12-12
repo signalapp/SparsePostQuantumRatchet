@@ -3,8 +3,8 @@ module Libcrux_ml_kem.Ind_cca.Incremental.Types
 open Core_models
 open FStar.Mul
 
-/// Model of `libcrux_ml_kem::ind_cca::incremental::types` (libcrux-ml-kem 0.0.10).
-/// <https://docs.rs/libcrux-ml-kem/0.0.10/libcrux_ml_kem/mlkem768/incremental/>
+/// Model of `libcrux_ml_kem::ind_cca::incremental::types` (libcrux-ml-kem 0.0.13).
+/// <https://docs.rs/libcrux-ml-kem/0.0.13/libcrux_ml_kem/mlkem768/incremental/>
 ///
 /// Covers exactly the three types the extraction names. libcrux's own module
 /// also carries `PublicKey1`, `PublicKey2`, `EncapsState`, `KeyPair` and their
@@ -13,10 +13,11 @@ open FStar.Mul
 /// `encapsulate`/`decapsulate` boundary.
 
 /// `Error`
-/// <https://docs.rs/libcrux-ml-kem/0.0.10/libcrux_ml_kem/mlkem768/incremental/enum.Error.html>
+/// <https://docs.rs/libcrux-ml-kem/0.0.13/libcrux_ml_kem/mlkem768/incremental/enum.Error.html>
 ///
 /// Opaque. libcrux distinguishes `InvalidInputLength`, `InvalidOutputLength`,
-/// `InvalidPublicKey` and `InsufficientRandomness`, but SPQR never inspects
+/// `InvalidPublicKey`, `InsufficientRandomness`, `InvalidState` and
+/// `InvalidKeyPair`, but SPQR never inspects
 /// which one it got: `incremental_mlkem768.rs` either propagates a failure as
 /// `Error::BadHeader` or is on a path where the contracts below rule failure
 /// out. Keeping it opaque records that the discrimination is unused.
@@ -38,13 +39,13 @@ type t_Ciphertext1 (v_LEN: usize) = { f_value:t_Array u8 v_LEN }
 /// Returns the const generic. Justified by the declaration: the value is an
 /// array of exactly `LEN` bytes, so its length is `LEN` and cannot depend on
 /// anything else.
-val impl_5__len: v_LEN: usize -> Prims.unit
+val impl_4__len: v_LEN: usize -> Prims.unit
   -> Prims.Pure usize Prims.l_True (ensures fun res -> res =. v_LEN)
 
 /// `Ciphertext2<LEN>` -- the second part of an incremental ciphertext.
 /// Same newtype-layout assumption as [`t_Ciphertext1`].
 type t_Ciphertext2 (v_LEN: usize) = { f_value:t_Array u8 v_LEN }
 
-/// `Ciphertext2::len()`. See [`impl_5__len`].
-val impl_6__len: v_LEN: usize -> Prims.unit
+/// `Ciphertext2::len()`. See [`impl_4__len`].
+val impl_5__len: v_LEN: usize -> Prims.unit
   -> Prims.Pure usize Prims.l_True (ensures fun res -> res =. v_LEN)

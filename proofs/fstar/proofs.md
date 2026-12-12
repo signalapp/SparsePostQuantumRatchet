@@ -49,8 +49,10 @@ so this holds for arbitrary serialized state and messages.
    lemmas declared without proof (`get_bit_*`, `logand_*`,
    `lemma_int_t_eq_via_bits`).
 3. **Dependency models** in `models/`. Each file states what it assumes of its
-   crate: libcrux-ml-kem (sizes, when `encapsulate1` succeeds, and that
-   `encapsulate2` does not panic for any `r_as_ntt`), libcrux-hmac (tag length),
+   crate: libcrux-ml-kem (sizes, when `encapsulate1` succeeds and that its
+   state is in range, that `validate_pk_bytes` performs the modulus check,
+   and that `encapsulate2` succeeds on an in-range state and key),
+   libcrux-hmac (tag length),
    rand_core (`fill_bytes` keeps the length), sorted-vec (`binary_search` returns
    an in-bounds `Ok` index). The prost and bytes models declare types and trait
    signatures only.

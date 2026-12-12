@@ -90,6 +90,7 @@ impl Ct1SentEkReceived {
             && pb.ct1.len() == 960
             && pb.ek.len() == 1152
             && incremental_mlkem768::encapsulation_state_is_usable(&pb.es)
+            && incremental_mlkem768::ek_is_canonical(&pb.ek)
         {
             Ok(Self {
                 epoch: pb.epoch,
@@ -117,5 +118,37 @@ impl Ct2Sent {
             epoch: pb.epoch,
             auth: Authenticator::from_pb(pb.auth.as_ref().ok_or(Error::StateDecode)?),
         })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use rand::TryRngCore;
+    use rand_core::OsRng;
+
+    #[test]
+    fn ct1_sent_ek_received_rejects_non_canonical_ek() {
+        let mut rng = OsRng.unwrap_err();
+        let keys = incremental_mlkem768::generate(&mut rng);
+        let (ct1, es, _) = incremental_mlkem768::encaps1(&keys.hdr, &mut rng);
+        let pb = |ek| pqrpb::v1_state::unchunked::Ct1SentEkReceived {
+            epoch: 1,
+            auth: Some(Authenticator::new(vec![0; 32], 1).into_pb()),
+            es: es.clone(),
+            ek,
+            ct1: ct1.clone(),
+        };
+
+        assert!(Ct1SentEkReceived::from_pb(pb(keys.ek.clone())).is_ok());
+
+        // Set the first 12-bit coefficient to q = 3329 = 0xD01.
+        let mut bad = keys.ek.clone();
+        bad[0] = 0x01;
+        bad[1] = (bad[1] & 0xF0) | 0x0D;
+        assert!(matches!(
+            Ct1SentEkReceived::from_pb(pb(bad)),
+            Err(Error::StateDecode)
+        ));
     }
 }

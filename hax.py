@@ -27,6 +27,11 @@ def shell(command, expect=0, cwd=None, env={}):
         raise Exception("Error {}. Expected {}.".format(ret, expect))
 
 
+# libcrux-ml-kem's AVX2 code does not build under `cfg(hax)`, and SPQR's proofs
+# use models of libcrux rather than its code.
+HAX_ENV = {"LIBCRUX_DISABLE_SIMD256": "1"}
+
+
 class extractAction(argparse.Action):
 
     def __call__(self, parser, args, values, option_string=None) -> None:
@@ -49,11 +54,10 @@ class extractAction(argparse.Action):
             "--interfaces",
             interface_include,
         ]
-        hax_env = {}
         shell(
             cargo_hax_into,
             cwd=".",
-            env=hax_env,
+            env=HAX_ENV,
         )
         patch_extraction()
         return None
@@ -116,7 +120,9 @@ class extractProverifAction(argparse.Action):
         ]
         contracts_only = [
             "incremental_mlkem768::encapsulation_state_is_usable",
-            "incremental_mlkem768::error2_coefficients_in_range",
+            "incremental_mlkem768::state_in_range",
+            "incremental_mlkem768::coefficients_in_range",
+            "incremental_mlkem768::ek_is_canonical",
             "incremental_mlkem768::CIPHERTEXT2_SIZE",
             "incremental_mlkem768::HEADER_SIZE",
             "incremental_mlkem768::ENCAPSULATION_KEY_SIZE",
@@ -139,6 +145,7 @@ class extractProverifAction(argparse.Action):
                 "proverif",
             ],
             cwd=".",
+            env=HAX_ENV,
         )
         return None
 
